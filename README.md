@@ -60,3 +60,10 @@ uv run python -m fieldview
 *   Matplotlib
 *   NumPy
 *   SciPy
+
+
+## Examples
+
+![Example 1](image1.png)
+
+![Example 2](image2.png)
