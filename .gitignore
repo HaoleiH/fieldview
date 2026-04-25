@@ -1,0 +1,10 @@
+# Virtual environments
+.venv/
+
+# Python artifacts
+__pycache__/
+*.py[oc]
+build/
+dist/
+
+# DO NOT ignore uv.lock
