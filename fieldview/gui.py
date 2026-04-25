@@ -4,9 +4,11 @@ Main GUI for FieldView — Electric Field Visualization Tool.
 Uses CustomTkinter for the interface with matplotlib embedded for rendering.
 """
 
+import json
 import threading
 import customtkinter as ctk
 import numpy as np
+from tkinter import filedialog
 
 import matplotlib
 matplotlib.use("TkAgg")
@@ -316,6 +318,28 @@ class FieldViewApp(ctk.CTk):
             command=self._render
         ).pack(fill="x", padx=12, pady=(12, 4))
 
+        # ── FILE I/O ──
+        io_frame = ctk.CTkFrame(self.sidebar, fg_color="transparent")
+        io_frame.pack(fill="x", padx=12, pady=4)
+        ctk.CTkButton(
+            io_frame, text="💾 Full", width=80, height=30,
+            fg_color="#0f3460", hover_color="#1a4a7a",
+            font=("Segoe UI", 10, "bold"),
+            command=lambda: self._export_scene(full=True)
+        ).pack(side="left", fill="x", expand=True, padx=(0, 2))
+        ctk.CTkButton(
+            io_frame, text="💾 Params", width=80, height=30,
+            fg_color="#0f3460", hover_color="#1a4a7a",
+            font=("Segoe UI", 10, "bold"),
+            command=lambda: self._export_scene(full=False)
+        ).pack(side="left", fill="x", expand=True, padx=2)
+        ctk.CTkButton(
+            io_frame, text="📂 Import", width=80, height=30,
+            fg_color="#0f3460", hover_color="#1a4a7a",
+            font=("Segoe UI", 10, "bold"),
+            command=self._import_scene
+        ).pack(side="right", fill="x", expand=True, padx=(2, 0))
+
         # Status bar
         self.status_label = ctk.CTkLabel(
             self.sidebar, text="Ready", font=("Segoe UI", 10),
@@ -614,6 +638,233 @@ class FieldViewApp(ctk.CTk):
         self.show_traj_var.set(False)
         self._refresh_trajectory_list()
         self._render()
+
+    # ------------------------------------------------------------------
+    # Scene Export / Import
+    # ------------------------------------------------------------------
+
+    def _serialize_object(self, obj):
+        """Convert a ChargedObject to a dict for JSON export."""
+        from fieldview.physics import (
+            PointCharge, LineCharge, ChargedRing, ChargedBlock,
+            ChargedPlane, ChargedSphere, ConductorSphere,
+        )
+        if isinstance(obj, PointCharge):
+            return {"type": "PointCharge", "x": obj.x0, "y": obj.y0,
+                    "z": obj.z0, "charge": obj.charge}
+        elif isinstance(obj, LineCharge):
+            return {"type": "LineCharge",
+                    "x1": obj.p1[0], "y1": obj.p1[1], "z1": obj.p1[2],
+                    "x2": obj.p2[0], "y2": obj.p2[1], "z2": obj.p2[2],
+                    "linear_density": obj.linear_density,
+                    "n_samples": obj.n_samples}
+        elif isinstance(obj, ChargedRing):
+            return {"type": "ChargedRing",
+                    "cx": obj.center[0], "cy": obj.center[1],
+                    "cz": obj.center[2], "radius": obj.radius,
+                    "normal_axis": obj.normal_axis, "charge": obj.charge,
+                    "n_samples": obj.n_samples}
+        elif isinstance(obj, ChargedBlock):
+            return {"type": "ChargedBlock",
+                    "cx": obj.center[0], "cy": obj.center[1],
+                    "cz": obj.center[2], "width": obj.width,
+                    "height": obj.height, "depth": obj.depth,
+                    "charge": obj.charge, "n_per_dim": obj.n_per_dim}
+        elif isinstance(obj, ChargedPlane):
+            return {"type": "ChargedPlane",
+                    "normal_axis": obj.normal_axis, "offset": obj.offset,
+                    "surface_density": obj.surface_density}
+        elif isinstance(obj, ConductorSphere):
+            return {"type": "ConductorSphere",
+                    "cx": obj.center[0], "cy": obj.center[1],
+                    "cz": obj.center[2], "radius": obj.radius,
+                    "voltage": obj.voltage}
+        elif isinstance(obj, ChargedSphere):
+            return {"type": "ChargedSphere",
+                    "cx": obj.center[0], "cy": obj.center[1],
+                    "cz": obj.center[2], "radius": obj.radius,
+                    "charge": obj.charge}
+        return None
+
+    def _deserialize_object(self, d):
+        """Reconstruct a ChargedObject from a dict."""
+        from fieldview.physics import (
+            PointCharge, LineCharge, ChargedRing, ChargedBlock,
+            ChargedPlane, ChargedSphere, ConductorSphere,
+        )
+        t = d["type"]
+        if t == "PointCharge":
+            return PointCharge(d["x"], d["y"], d["z"], d["charge"])
+        elif t == "LineCharge":
+            return LineCharge(d["x1"], d["y1"], d["z1"],
+                              d["x2"], d["y2"], d["z2"],
+                              d["linear_density"],
+                              n_samples=d.get("n_samples", 80))
+        elif t == "ChargedRing":
+            return ChargedRing(d["cx"], d["cy"], d["cz"], d["radius"],
+                               d["normal_axis"], d["charge"],
+                               n_samples=d.get("n_samples", 120))
+        elif t == "ChargedBlock":
+            return ChargedBlock(d["cx"], d["cy"], d["cz"],
+                                d["width"], d["height"], d["depth"],
+                                d["charge"],
+                                n_per_dim=d.get("n_per_dim", 8))
+        elif t == "ChargedPlane":
+            return ChargedPlane(d["normal_axis"], d["offset"],
+                                d["surface_density"])
+        elif t == "ChargedSphere":
+            return ChargedSphere(d["cx"], d["cy"], d["cz"],
+                                  d["radius"], d["charge"])
+        elif t == "ConductorSphere":
+            return ConductorSphere(d["cx"], d["cy"], d["cz"],
+                                    d["radius"], d["voltage"])
+        return None
+
+    def _export_scene(self, full=True):
+        """Export current scene to a JSON file.
+
+        Parameters
+        ----------
+        full : bool
+            If True, export everything including trajectory data points.
+            If False, export only object definitions, view settings,
+            and particle parameters (no trajectory arrays).
+        """
+        mode_label = "full" if full else "params"
+        filepath = filedialog.asksaveasfilename(
+            title=f"Export FieldView Scene ({mode_label})",
+            defaultextension=".json",
+            filetypes=[("FieldView Scene", "*.json"), ("All files", "*.*")],
+            initialfile=f"fieldview_{mode_label}.json",
+        )
+        if not filepath:
+            return
+
+        scene = {
+            "version": 1,
+            "export_mode": mode_label,
+            "objects": [self._serialize_object(obj)
+                        for obj in self.solver.objects],
+            "view": {
+                "mode": self.view_mode.get(),
+                "plane": self.plane_var.get(),
+                "offset": self.offset_var.get(),
+                "domain_min": self.domain_min_var.get(),
+                "domain_max": self.domain_max_var.get(),
+                "grid": self.grid_var.get(),
+                "field_density": self.density_var.get(),
+                "contour_levels": self.contour_var.get(),
+                "show_field_lines": self.show_field_var.get(),
+                "show_equipotential": self.show_equi_var.get(),
+                "show_trajectory": self.show_traj_var.get(),
+            },
+            "particle": {k: v.get()
+                         for k, v in self.particle_vars.items()},
+        }
+
+        if full:
+            # Include full trajectory data points
+            scene["trajectories"] = [
+                {"positions": pos.tolist(),
+                 "velocities": vel.tolist(),
+                 "times": t.tolist(),
+                 "label": lbl}
+                for pos, vel, t, lbl in self.trajectory_list
+            ]
+        else:
+            # Params-only: include trajectory summary (no data arrays)
+            scene["trajectories_summary"] = [
+                {"label": lbl,
+                 "n_points": len(pos),
+                 "t_total": float(t[-1]) if len(t) > 0 else 0.0}
+                for pos, vel, t, lbl in self.trajectory_list
+            ]
+
+        try:
+            with open(filepath, "w", encoding="utf-8") as f:
+                json.dump(scene, f, indent=2, ensure_ascii=False)
+            import os
+            size_kb = os.path.getsize(filepath) / 1024
+            self.status_label.configure(
+                text=f"Exported ({mode_label}) {size_kb:.1f} KB",
+                text_color="#00ff88")
+        except Exception as e:
+            self.status_label.configure(text=f"Export error: {e}",
+                                         text_color="#ff4444")
+
+    def _import_scene(self):
+        """Import a scene from a JSON file."""
+        filepath = filedialog.askopenfilename(
+            title="Import FieldView Scene",
+            filetypes=[("FieldView Scene", "*.json"), ("All files", "*.*")],
+        )
+        if not filepath:
+            return
+
+        try:
+            with open(filepath, "r", encoding="utf-8") as f:
+                scene = json.load(f)
+        except Exception as e:
+            self.status_label.configure(text=f"Import error: {e}",
+                                         text_color="#ff4444")
+            return
+
+        # Restore objects
+        self.solver.clear()
+        for obj_data in scene.get("objects", []):
+            obj = self._deserialize_object(obj_data)
+            if obj:
+                self.solver.add_object(obj)
+        self._refresh_object_list()
+
+        # Restore view settings
+        view = scene.get("view", {})
+        if "mode" in view:
+            self.view_mode.set(view["mode"])
+        if "plane" in view:
+            self.plane_var.set(view["plane"])
+        if "offset" in view:
+            self.offset_var.set(float(view["offset"]))
+        if "domain_min" in view:
+            self.domain_min_var.set(view["domain_min"])
+        if "domain_max" in view:
+            self.domain_max_var.set(view["domain_max"])
+        if "grid" in view:
+            self.grid_var.set(int(view["grid"]))
+        if "field_density" in view:
+            self.density_var.set(float(view["field_density"]))
+        if "contour_levels" in view:
+            self.contour_var.set(int(view["contour_levels"]))
+        if "show_field_lines" in view:
+            self.show_field_var.set(view["show_field_lines"])
+        if "show_equipotential" in view:
+            self.show_equi_var.set(view["show_equipotential"])
+        if "show_trajectory" in view:
+            self.show_traj_var.set(view["show_trajectory"])
+
+        # Restore particle params
+        for k, v in scene.get("particle", {}).items():
+            if k in self.particle_vars:
+                self.particle_vars[k].set(v)
+
+        # Restore trajectories
+        self.trajectory_list.clear()
+        for td in scene.get("trajectories", []):
+            pos = np.array(td["positions"])
+            vel = np.array(td["velocities"])
+            times = np.array(td["times"])
+            label = td.get("label", f"T{len(self.trajectory_list)+1}")
+            self.trajectory_list.append((pos, vel, times, label))
+        self._refresh_trajectory_list()
+
+        # Switch axes if needed
+        self._on_view_change()
+
+        fname = filepath.replace("\\", "/").split("/")[-1]
+        self.status_label.configure(
+            text=f"Imported {fname} ({len(self.solver.objects)} objects, "
+                 f"{len(self.trajectory_list)} trajectories)",
+            text_color="#00ff88")
 
     # ------------------------------------------------------------------
     # Resize
